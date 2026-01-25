@@ -235,6 +235,13 @@ class MainWindow(QMainWindow):
         action_settings.triggered.connect(self.show_settings)
         tools_menu.addAction(action_settings)
 
+        tools_menu.addSeparator()
+
+        action_ebay = QAction("Publication eBay...", self)
+        action_ebay.setShortcut(QKeySequence("Ctrl+E"))
+        action_ebay.triggered.connect(self.show_ebay_dialog)
+        tools_menu.addAction(action_ebay)
+
         # Menu Affichage
         view_menu = menubar.addMenu("&Affichage")
 
@@ -263,6 +270,7 @@ class MainWindow(QMainWindow):
         toolbar.addAction("✂️ Découper", self.validate_and_cut)
         toolbar.addSeparator()
         toolbar.addAction("⚙️ Profils", self.show_profile_dialog)
+        toolbar.addAction("🛒 eBay", self.show_ebay_dialog)
 
     def setup_connections(self):
         """Configure les connexions de signaux"""
@@ -524,6 +532,12 @@ class MainWindow(QMainWindow):
         """Affiche les paramètres"""
         # TODO: Implémenter un dialogue de paramètres
         QMessageBox.information(self, "Paramètres", "Dialogue de paramètres à implémenter")
+
+    def show_ebay_dialog(self):
+        """Affiche l'outil de publication eBay"""
+        from .ebay_dialog import EbayListingDialog
+        dialog = EbayListingDialog(self)
+        dialog.exec()
 
     def toggle_theme(self):
         """Bascule entre thème clair et sombre"""
