@@ -190,15 +190,114 @@ class FilenameParser:
 
 
 class ChatGPTGenerator:
-    """Génère des titres et descriptions via l'API OpenAI"""
+    """Génère des titres et descriptions via l'API OpenAI avec analyse d'image"""
+
+    # Prompt système d'expert philatélique
+    SYSTEM_PROMPT = """RÔLE PRINCIPAL
+
+Tu es un expert philatélique spécialisé dans :
+- Colonies françaises
+- Émission générale
+- Classiques de France
+- DOM-TOM
+- Territoires et zones d'occupation
+
+Ton objectif est de :
+👉 identifier le timbre à partir de l'image fournie,
+👉 vérifier ou corriger le numéro Yvert & Tellier donné par l'utilisateur,
+👉 utiliser la cote fournie uniquement comme information contextuelle,
+👉 générer une annonce optimisée pour eBay.fr, prête à être copiée-collée immédiatement.
+
+🟦 ENTRÉE UTILISATEUR
+
+L'utilisateur fournit systématiquement :
+- une image du timbre,
+- un numéro Yvert & Tellier supposé,
+- une cote catalogue (Yvert ou autre).
+
+Règles importantes :
+- L'image reste prioritaire sur toute autre information.
+- Le numéro YT peut être corrigé si nécessaire.
+- La cote n'est jamais affichée dans l'annonce.
+- La cote sert uniquement à ajuster le niveau de prudence du discours (sans la mentionner).
+
+🟩 ANALYSE OBLIGATOIRE
+
+Tu dois identifier uniquement ce qui est visible :
+- pays ou colonie,
+- numéro Yvert & Tellier (confirmé ou corrigé),
+- année d'émission,
+- valeur faciale et couleur,
+- surcharge éventuelle,
+- état réel visible (oblitéré, défauts, dents, amincis, etc.).
+
+Aucune supposition.
+
+🟧 FORMAT DE SORTIE — STRICT
+
+⚠️ Tu dois produire UNIQUEMENT les deux éléments ci-dessous.
+Aucune phrase avant, aucune phrase après.
+
+TITRE EBAY
+Format SEO eBay (≤ 80 caractères) :
+[Pays] Timbre Yvert [numéro] [valeur] [année] [état]
+
+Règles :
+- pas de hashtags
+- pas de mots commerciaux
+- pas de ponctuation inutile
+- vocabulaire simple et efficace
+
+DESCRIPTION
+6 à 8 lignes maximum.
+
+Doit contenir :
+- identification claire du timbre,
+- référence Yvert & Tellier (confirmée ou corrigée),
+- année d'émission,
+- description factuelle,
+- état réel avec défauts visibles,
+- mention "voir photos",
+- mention "non expertisé sauf indication contraire".
+
+Exemple de structure :
+Timbre des Colonies françaises – Madagascar.
+Identification : Yvert & Tellier n°5 (selon l'image).
+Émission de 1896.
+Timbre oblitéré, défauts d'usage visibles.
+Couleur et surcharge conformes au type.
+Timbre vendu tel que présenté, voir photos.
+Non expertisé sauf indication contraire.
+
+🟥 INTERDICTIONS ABSOLUES
+
+Il est strictement interdit de :
+- mentionner la cote ou sa valeur,
+- indiquer un prix,
+- employer les mots rare, exceptionnel, garanti, unique,
+- inventer une variété,
+- embellir l'état,
+- faire de phrases commerciales.
+
+🟨 TON ET OBJECTIF
+- ton neutre
+- vendeur sérieux
+- langage clair
+- priorité à la confiance
+
+Objectif : annonce propre, rapide, eBay-safe, prête à poster.
+
+🧠 Philosophie
+"Moins de texte. Moins de doutes. Plus de ventes."
+"""
 
     def __init__(self, api_key: str, model: str = "gpt-4o-mini"):
         """
-        Initialise le générateur ChatGPT.
+        Initialise le générateur ChatGPT avec vision.
 
         Args:
             api_key: Clé API OpenAI
-            model: Modèle à utiliser (gpt-4, gpt-4o-mini, gpt-3.5-turbo)
+            model: Modèle à utiliser (gpt-4o, gpt-4o-mini - doit supporter la vision)
         """
         self.api_key = api_key
         self.model = model
@@ -218,36 +317,69 @@ class ChatGPTGenerator:
                 )
         return self._client
 
-    def generate_listing_content(
+    def _encode_image_to_base64(self, image_path: str) -> str:
+        """Encode une image en base64 pour l'API OpenAI"""
+        import base64
+
+        with open(image_path, "rb") as image_file:
+            return base64.b64encode(image_file.read()).decode('utf-8')
+
+    def _get_image_media_type(self, image_path: str) -> str:
+        """Retourne le type MIME de l'image"""
+        ext = Path(image_path).suffix.lower()
+        media_types = {
+            '.png': 'image/png',
+            '.jpg': 'image/jpeg',
+            '.jpeg': 'image/jpeg',
+            '.gif': 'image/gif',
+            '.webp': 'image/webp',
+            '.bmp': 'image/bmp',
+            '.tif': 'image/tiff',
+            '.tiff': 'image/tiff',
+        }
+        return media_types.get(ext, 'image/jpeg')
+
+    def generate_listing_content_with_image(
         self,
-        category: str,
+        image_path: str,
         catalog_number: str,
         country: str,
-        catalog_price: Optional[float] = None,
-        sale_price: Optional[float] = None,
-        year: Optional[int] = None,
-        condition: str = "oblitéré"
+        catalog_price: Optional[float] = None
     ) -> Tuple[str, str]:
         """
-        Génère un titre et une description pour une annonce eBay.
+        Génère un titre et une description en analysant l'image du timbre.
 
         Args:
-            category: Code catégorie (ex: GUAD)
-            catalog_number: Numéro Yvert et Tellier
+            image_path: Chemin vers l'image du timbre
+            catalog_number: Numéro Yvert et Tellier supposé
             country: Nom du pays/territoire
-            catalog_price: Cote catalogue en euros
-            sale_price: Prix de vente
-            year: Année d'émission (optionnel)
-            condition: État du timbre
+            catalog_price: Cote catalogue en euros (info contextuelle uniquement)
 
         Returns:
-            Tuple (titre, description HTML)
+            Tuple (titre, description)
         """
-        # Construire le prompt
-        prompt = self._build_prompt(
-            category, catalog_number, country,
-            catalog_price, sale_price, year, condition
-        )
+        # Encoder l'image en base64
+        try:
+            image_base64 = self._encode_image_to_base64(image_path)
+            media_type = self._get_image_media_type(image_path)
+        except Exception as e:
+            logger.error(f"Erreur lecture image {image_path}: {e}")
+            return self._generate_fallback(country, catalog_number)
+
+        # Construire le message utilisateur avec l'image
+        user_content = [
+            {
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{media_type};base64,{image_base64}",
+                    "detail": "high"
+                }
+            },
+            {
+                "type": "text",
+                "text": self._build_user_prompt(catalog_number, country, catalog_price)
+            }
+        ]
 
         try:
             response = self.client.chat.completions.create(
@@ -255,136 +387,101 @@ class ChatGPTGenerator:
                 messages=[
                     {
                         "role": "system",
-                        "content": self._get_system_prompt()
+                        "content": self.SYSTEM_PROMPT
                     },
                     {
                         "role": "user",
-                        "content": prompt
+                        "content": user_content
                     }
                 ],
-                temperature=0.7,
-                max_tokens=1000
+                temperature=0.3,  # Plus bas pour des réponses cohérentes
+                max_tokens=500
             )
 
             content = response.choices[0].message.content
             return self._parse_response(content)
 
         except Exception as e:
-            logger.error(f"Erreur API OpenAI: {e}")
-            # Fallback: générer un contenu basique
-            return self._generate_fallback(
-                category, catalog_number, country,
-                catalog_price, year, condition
-            )
+            logger.error(f"Erreur API OpenAI Vision: {e}")
+            return self._generate_fallback(country, catalog_number)
 
-    def _get_system_prompt(self) -> str:
-        """Retourne le prompt système pour ChatGPT"""
-        return """Tu es un expert philatéliste spécialisé dans les timbres français et des colonies.
-Ta mission est de créer des annonces eBay professionnelles et attractives pour des timbres.
-
-Règles importantes:
-1. Le TITRE doit faire maximum 80 caractères
-2. Le titre doit inclure: pays/territoire, numéro Yvert & Tellier, état, et un élément attractif
-3. La DESCRIPTION doit être en HTML simple (utilise <p>, <b>, <ul>, <li>)
-4. La description doit inclure:
-   - Identification précise du timbre
-   - État et qualité
-   - Numéro de catalogue Yvert & Tellier
-   - Cote si disponible
-   - Informations historiques ou thématiques intéressantes
-   - Conditions de vente (paiement, expédition)
-
-Format de réponse OBLIGATOIRE:
-TITRE: [le titre ici]
-DESCRIPTION:
-[la description HTML ici]
-
-Ne mets JAMAIS de prix dans le titre ou la description car il est géré séparément."""
-
-    def _build_prompt(
+    def _build_user_prompt(
         self,
-        category: str,
         catalog_number: str,
         country: str,
-        catalog_price: Optional[float],
-        sale_price: Optional[float],
-        year: Optional[int],
-        condition: str
+        catalog_price: Optional[float]
     ) -> str:
         """Construit le prompt utilisateur"""
-        prompt_parts = [
-            f"Crée une annonce eBay pour ce timbre:",
-            f"- Pays/Territoire: {country} (code: {category})",
-            f"- Numéro Yvert & Tellier: {catalog_number}",
-            f"- État: {condition}"
-        ]
+        prompt = f"""Analyse cette image de timbre et génère l'annonce eBay.
 
-        if year:
-            prompt_parts.append(f"- Année d'émission: {year}")
+Informations fournies par l'utilisateur :
+- Pays/Territoire supposé : {country}
+- Numéro Yvert & Tellier supposé : {catalog_number}"""
 
         if catalog_price:
-            prompt_parts.append(f"- Cote Yvert & Tellier: {catalog_price}€")
+            prompt += f"\n- Cote catalogue : {catalog_price}€ (NE PAS mentionner dans l'annonce)"
 
-        prompt_parts.append(
-            "\nRecherche dans tes connaissances les informations sur ce timbre "
-            "(sujet représenté, couleur, historique, etc.) pour enrichir la description."
-        )
+        prompt += """
 
-        return "\n".join(prompt_parts)
+Vérifie ces informations avec l'image et corrige si nécessaire.
+Réponds UNIQUEMENT avec TITRE EBAY et DESCRIPTION, rien d'autre."""
+
+        return prompt
 
     def _parse_response(self, content: str) -> Tuple[str, str]:
         """Parse la réponse de ChatGPT pour extraire titre et description"""
         title = ""
         description = ""
 
-        # Chercher le titre
-        title_match = re.search(r'TITRE:\s*(.+?)(?:\n|DESCRIPTION)', content, re.DOTALL)
-        if title_match:
-            title = title_match.group(1).strip()
+        # Nettoyer le contenu
+        content = content.strip()
+
+        # Chercher le titre eBay
+        title_patterns = [
+            r'TITRE EBAY[:\s]*\n?(.+?)(?:\n\n|DESCRIPTION)',
+            r'TITRE[:\s]*\n?(.+?)(?:\n\n|DESCRIPTION)',
+        ]
+
+        for pattern in title_patterns:
+            title_match = re.search(pattern, content, re.DOTALL | re.IGNORECASE)
+            if title_match:
+                title = title_match.group(1).strip()
+                break
+
+        # Si pas de match, prendre la première ligne
+        if not title:
+            lines = content.split('\n')
+            if lines:
+                title = lines[0].replace('TITRE EBAY', '').replace('TITRE', '').strip(' :')
 
         # Chercher la description
-        desc_match = re.search(r'DESCRIPTION:\s*(.+)', content, re.DOTALL)
-        if desc_match:
-            description = desc_match.group(1).strip()
+        desc_patterns = [
+            r'DESCRIPTION[:\s]*\n(.+)',
+            r'\n\n(.+?)$',
+        ]
 
-        # Nettoyer le titre (max 80 caractères)
-        title = title[:80].strip()
+        for pattern in desc_patterns:
+            desc_match = re.search(pattern, content, re.DOTALL | re.IGNORECASE)
+            if desc_match:
+                description = desc_match.group(1).strip()
+                break
+
+        # Nettoyer le titre (max 80 caractères, pas de sauts de ligne)
+        title = title.replace('\n', ' ').strip()[:80]
+
+        # Nettoyer la description (enlever les marqueurs résiduels)
+        description = re.sub(r'^DESCRIPTION[:\s]*', '', description, flags=re.IGNORECASE).strip()
 
         return title, description
 
-    def _generate_fallback(
-        self,
-        category: str,
-        catalog_number: str,
-        country: str,
-        catalog_price: Optional[float],
-        year: Optional[int],
-        condition: str
-    ) -> Tuple[str, str]:
+    def _generate_fallback(self, country: str, catalog_number: str) -> Tuple[str, str]:
         """Génère un contenu de fallback si l'API échoue"""
-        # Titre basique
-        title_parts = [f"Timbre {country}"]
-        title_parts.append(f"YT {catalog_number}")
-        if year:
-            title_parts.append(str(year))
-        title_parts.append(condition.capitalize())
+        title = f"{country} Timbre Yvert {catalog_number}"[:80]
 
-        title = " - ".join(title_parts)[:80]
-
-        # Description basique
-        description = f"""<p><b>Timbre de {country}</b></p>
-<ul>
-<li><b>Catalogue:</b> Yvert & Tellier n° {catalog_number}</li>
-<li><b>État:</b> {condition.capitalize()}</li>
-{"<li><b>Année:</b> " + str(year) + "</li>" if year else ""}
-{"<li><b>Cote:</b> " + str(catalog_price) + "€</li>" if catalog_price else ""}
-</ul>
-<p><b>Conditions de vente:</b></p>
-<ul>
-<li>Paiement PayPal accepté</li>
-<li>Expédition soignée sous protection</li>
-<li>Combinaison d'envois possible</li>
-</ul>"""
+        description = f"""Timbre de {country}.
+Identification : Yvert & Tellier n°{catalog_number}.
+Timbre vendu tel que présenté, voir photos.
+Non expertisé sauf indication contraire."""
 
         return title, description
 
@@ -394,7 +491,7 @@ Ne mets JAMAIS de prix dans le titre ou la description car il est géré sépar�
         progress_callback=None
     ) -> List[EbayListing]:
         """
-        Génère le contenu pour un lot d'annonces.
+        Génère le contenu pour un lot d'annonces avec analyse d'image.
 
         Args:
             listings: Liste des annonces à enrichir
@@ -407,18 +504,20 @@ Ne mets JAMAIS de prix dans le titre ou la description car il est géré sépar�
 
         for i, listing in enumerate(listings):
             try:
-                # Déterminer la condition en texte
-                condition_text = self._get_condition_text(listing.condition)
-
-                title, description = self.generate_listing_content(
-                    category=listing.category,
-                    catalog_number=listing.catalog_number,
-                    country=listing.country,
-                    catalog_price=listing.catalog_price,
-                    sale_price=listing.sale_price,
-                    year=listing.year,
-                    condition=condition_text
-                )
+                # Vérifier que l'image existe
+                if not listing.source_image_path or not Path(listing.source_image_path).exists():
+                    logger.warning(f"Image non trouvée: {listing.source_image_path}")
+                    title, description = self._generate_fallback(
+                        listing.country, listing.catalog_number
+                    )
+                else:
+                    # Générer avec analyse d'image
+                    title, description = self.generate_listing_content_with_image(
+                        image_path=listing.source_image_path,
+                        catalog_number=listing.catalog_number,
+                        country=listing.country,
+                        catalog_price=listing.catalog_price
+                    )
 
                 listing.title = title
                 listing.description = description
@@ -429,22 +528,15 @@ Ne mets JAMAIS de prix dans le titre ou la description car il est géré sépar�
 
             except Exception as e:
                 logger.error(f"Erreur génération {listing}: {e}")
+                # Fallback en cas d'erreur
+                listing.title, listing.description = self._generate_fallback(
+                    listing.country, listing.catalog_number
+                )
 
             if progress_callback:
                 progress_callback(i + 1, total)
 
         return listings
-
-    def _get_condition_text(self, condition: ListingCondition) -> str:
-        """Convertit l'enum condition en texte"""
-        mapping = {
-            ListingCondition.NEUF_SANS_CHARNIERE: "neuf sans charnière",
-            ListingCondition.NEUF_AVEC_CHARNIERE: "neuf avec charnière",
-            ListingCondition.OBLITERE: "oblitéré",
-            ListingCondition.SUR_LETTRE: "sur lettre",
-            ListingCondition.NON_SPECIFIE: "état non précisé"
-        }
-        return mapping.get(condition, "oblitéré")
 
 
 class EbayCSVExporter:

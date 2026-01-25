@@ -123,9 +123,10 @@ class EbayListingDialog(QDialog):
         self.input_api_key.setPlaceholderText("sk-...")
         api_layout.addWidget(self.input_api_key, 0, 1)
 
-        api_layout.addWidget(QLabel("Modèle:"), 1, 0)
+        api_layout.addWidget(QLabel("Modèle (vision):"), 1, 0)
         self.combo_model = QComboBox()
-        self.combo_model.addItems(["gpt-4o-mini", "gpt-4o", "gpt-4", "gpt-3.5-turbo"])
+        self.combo_model.addItem("gpt-4o-mini (rapide, économique)", "gpt-4o-mini")
+        self.combo_model.addItem("gpt-4o (plus précis)", "gpt-4o")
         api_layout.addWidget(self.combo_model, 1, 1)
 
         layout.addWidget(api_group)
@@ -450,7 +451,7 @@ class EbayListingDialog(QDialog):
             self.tabs.setCurrentIndex(0)
             return
 
-        model = self.combo_model.currentText()
+        model = self.combo_model.currentData()
         self.manager.set_api_key(api_key, model)
 
         # Désactiver les boutons pendant la génération
